@@ -37,15 +37,24 @@ func (u Usage) Total() float64 { return u.Hub + u.VirtualMachines }
 // Meter turns metrics into joules.
 type Meter struct {
 	Querier Querier
-	// HubVM is the Kepler vm_name of the hub VM.
-	HubVM string
+	// ClusterPower is a PromQL expression for the power, in watts, of the
+	// machine running this cluster (see KeplerVMPower).
+	ClusterPower string
 	// Step is the resolution of the hub share integration.
 	Step time.Duration
 }
 
-// podCgroups selects whole-pod cgroups (not the containers in them, nor the
-// pause containers) in cAdvisor's container_cpu_usage_seconds_total.
-const podCgroups = `/kubepods(/[a-z]+)?/pod[^/]+`
+// podCgroups selects whole-pod cgroups (not the containers in them) in
+// cAdvisor's container_cpu_usage_seconds_total, with the cgroupfs driver
+// (/kubepods/burstable/pod<uid>) and the systemd one
+// (/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice).
+const podCgroups = `.*kubepods[^/]*(/[^/]+)*/([^/]*-)?pod[^/]+`
+
+// KeplerVMPower is the cluster power when the cluster is one VM measured by
+// Kepler on its host.
+func KeplerVMPower(vm string) string {
+	return fmt.Sprintf(`kepler_vm_cpu_watts{vm_name="%s",zone="package"}`, escape(vm))
+}
 
 // Measure returns the energy the tenant used between start and end.
 func (m Meter) Measure(ctx context.Context, t Tenant, start, end time.Time) (Usage, error) {
@@ -59,7 +68,7 @@ func (m Meter) Measure(ctx context.Context, t Tenant, start, end time.Time) (Usa
 		return u, nil // too early in the window to have samples
 	}
 
-	if q := HubQuery(m.HubVM, t.Namespaces, rng, step); q != "" {
+	if q := HubQuery(m.ClusterPower, t.Namespaces, rng, step); q != "" {
 		v, err := m.Querier.Scalar(ctx, q, end)
 		if err != nil {
 			return u, fmt.Errorf("hub share: %w", err)
@@ -76,9 +85,9 @@ func (m Meter) Measure(ctx context.Context, t Tenant, start, end time.Time) (Usa
 	return u, nil
 }
 
-// HubQuery integrates, over the last rng seconds, the hub VM's power times
-// the share of the hub's CPU time used by the namespaces. The result is in joules.
-func HubQuery(hubVM string, namespaces []string, rng, step int64) string {
+// HubQuery integrates, over the last rng seconds, the cluster's power times
+// the share of its CPU time used by the namespaces. The result is in joules.
+func HubQuery(power string, namespaces []string, rng, step int64) string {
 	if len(namespaces) == 0 {
 		return ""
 	}
@@ -87,8 +96,8 @@ func HubQuery(hubVM string, namespaces []string, rng, step int64) string {
 			` / sum(rate(container_cpu_usage_seconds_total{id="/"}[2m]))`,
 		anyOf(namespaces), podCgroups)
 	return fmt.Sprintf(
-		`sum_over_time((sum(kepler_vm_cpu_watts{vm_name="%s",zone="package"}) * scalar(%s))[%ds:%ds]) * %d`,
-		escape(hubVM), share, rng, step, step)
+		`sum_over_time((sum(%s) * scalar(%s))[%ds:%ds]) * %d`,
+		power, share, rng, step, step)
 }
 
 // VMQuery is the energy, in joules, of the VMs over the last rng seconds.

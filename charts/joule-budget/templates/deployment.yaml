@@ -26,6 +26,9 @@ spec:
           args:
             - --prometheus-url={{ .Values.prometheusURL }}
             - --hub-vm={{ .Values.hubVM }}
+            {{- with .Values.clusterPowerQuery }}
+            - --cluster-power-query={{ . }}
+            {{- end }}
             - --interval={{ .Values.interval }}
             {{- if .Values.power.enabled }}
             - --proxmox-url={{ required "power.proxmoxURL is required" .Values.power.proxmoxURL }}

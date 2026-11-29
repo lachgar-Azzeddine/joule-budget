@@ -3,6 +3,7 @@ package energy
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,14 +31,14 @@ func (f *fakeQuerier) Scalar(_ context.Context, q string, _ time.Time) (float64,
 }
 
 func TestHubQuery(t *testing.T) {
-	got := HubQuery("hub", []string{"atlas-k8s", "atlas-web"}, 3600, 60)
+	got := HubQuery(KeplerVMPower("hub"), []string{"atlas-k8s", "atlas-web"}, 3600, 60)
 	want := `sum_over_time((sum(kepler_vm_cpu_watts{vm_name="hub",zone="package"}) * scalar(` +
-		`sum(rate(container_cpu_usage_seconds_total{namespace=~"^(atlas-k8s|atlas-web)$",id=~"/kubepods(/[a-z]+)?/pod[^/]+"}[2m]))` +
+		`sum(rate(container_cpu_usage_seconds_total{namespace=~"^(atlas-k8s|atlas-web)$",id=~".*kubepods[^/]*(/[^/]+)*/([^/]*-)?pod[^/]+"}[2m]))` +
 		` / sum(rate(container_cpu_usage_seconds_total{id="/"}[2m]))))[3600s:60s]) * 60`
 	if got != want {
 		t.Errorf("HubQuery:\n got %s\nwant %s", got, want)
 	}
-	if HubQuery("hub", nil, 3600, 60) != "" {
+	if HubQuery(KeplerVMPower("hub"), nil, 3600, 60) != "" {
 		t.Error("no namespaces must give no query")
 	}
 }
@@ -66,7 +67,7 @@ func TestMeasure(t *testing.T) {
 
 	t.Run("sums hub share and VMs", func(t *testing.T) {
 		q := &fakeQuerier{answers: map[string]float64{"kepler_vm_cpu_watts": 126, "kepler_vm_cpu_joules_total": 426}}
-		u, err := Meter{Querier: q, HubVM: "hub", Step: time.Minute}.Measure(context.Background(), tenant, start, start.Add(time.Hour))
+		u, err := Meter{Querier: q, ClusterPower: KeplerVMPower("hub"), Step: time.Minute}.Measure(context.Background(), tenant, start, start.Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,7 @@ func TestMeasure(t *testing.T) {
 
 	t.Run("nothing to measure before one step", func(t *testing.T) {
 		q := &fakeQuerier{}
-		u, err := Meter{Querier: q, HubVM: "hub", Step: time.Minute}.Measure(context.Background(), tenant, start, start.Add(30*time.Second))
+		u, err := Meter{Querier: q, ClusterPower: KeplerVMPower("hub"), Step: time.Minute}.Measure(context.Background(), tenant, start, start.Add(30*time.Second))
 		if err != nil || u.Total() != 0 || len(q.queries) != 0 {
 			t.Errorf("usage = %+v, err = %v, queries = %v", u, err, q.queries)
 		}
@@ -88,7 +89,7 @@ func TestMeasure(t *testing.T) {
 
 	t.Run("tenant without VMs only queries the hub", func(t *testing.T) {
 		q := &fakeQuerier{}
-		_, err := Meter{Querier: q, HubVM: "hub"}.Measure(context.Background(), Tenant{Namespaces: []string{"x"}}, start, start.Add(time.Hour))
+		_, err := Meter{Querier: q, ClusterPower: KeplerVMPower("hub")}.Measure(context.Background(), Tenant{Namespaces: []string{"x"}}, start, start.Add(time.Hour))
 		if err != nil || len(q.queries) != 1 {
 			t.Errorf("err = %v, queries = %v", err, q.queries)
 		}
@@ -96,7 +97,7 @@ func TestMeasure(t *testing.T) {
 
 	t.Run("query errors are returned", func(t *testing.T) {
 		q := &fakeQuerier{err: errors.New("down")}
-		if _, err := (Meter{Querier: q, HubVM: "hub"}).Measure(context.Background(), tenant, start, start.Add(time.Hour)); err == nil {
+		if _, err := (Meter{Querier: q, ClusterPower: KeplerVMPower("hub")}).Measure(context.Background(), tenant, start, start.Add(time.Hour)); err == nil {
 			t.Error("expected an error")
 		}
 	})
@@ -129,5 +130,26 @@ func TestSingle(t *testing.T) {
 	}
 	if _, err := single(model.Vector{{}, {}}); err == nil {
 		t.Error("two series must be an error")
+	}
+}
+
+func TestPodCgroups(t *testing.T) {
+	re := regexp.MustCompile("^(?:" + podCgroups + ")$")
+	for id, want := range map[string]bool{
+		"/kubepods/burstable/pod6b1c2d3e-1111-2222-3333-444455556666":                                                                                       true,
+		"/kubepods/pod6b1c2d3e-1111-2222-3333-444455556666":                                                                                                 true,
+		"/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod6b1c2d3e_1111_2222_3333_444455556666.slice":                                         true,
+		"/kubepods.slice/kubepods-pod6b1c2d3e_1111_2222_3333_444455556666.slice":                                                                            true,
+		"/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-besteffort.slice/kubelet-kubepods-besteffort-pod6b1c2d3e_1111_2222_3333_444455556666.slice": true,
+		"/kubepods/burstable/pod6b1c2d3e-1111-2222-3333-444455556666/0123456789abcdef":                                                                      false,
+		"/kubepods.slice/kubepods-pod6b1c2d3e_1111.slice/cri-containerd-0123456789abcdef.scope":                                                             false,
+		"/kubepods/burstable":                      false,
+		"/kubepods.slice/kubepods-burstable.slice": false,
+		"/system.slice/containerd.service":         false,
+		"/":                                        false,
+	} {
+		if got := re.MatchString(id); got != want {
+			t.Errorf("%s: match = %v, want %v", id, got, want)
+		}
 	}
 }

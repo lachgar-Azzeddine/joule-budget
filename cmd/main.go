@@ -28,6 +28,7 @@ func main() {
 	var (
 		prometheusURL string
 		hubVM         string
+		clusterPower  string
 		interval      time.Duration
 		metricsAddr   string
 		probeAddr     string
@@ -41,7 +42,8 @@ func main() {
 		spiffeSocket  string
 	)
 	flag.StringVar(&prometheusURL, "prometheus-url", "http://victoria-metrics.monitoring.svc:8428", "Prometheus-compatible API holding Kepler and cAdvisor metrics.")
-	flag.StringVar(&hubVM, "hub-vm", "hub", "Kepler vm_name of the VM running this cluster.")
+	flag.StringVar(&clusterPower, "cluster-power-query", "", "PromQL expression for the power, in watts, of the machine(s) running this cluster (e.g. sum(kepler_node_cpu_watts), or vector(30) for a fixed estimate). Defaults to the Kepler VM named by --hub-vm.")
+	flag.StringVar(&hubVM, "hub-vm", "hub", "Kepler vm_name of the VM running this cluster, when --cluster-power-query is empty.")
 	flag.DurationVar(&interval, "interval", time.Minute, "Time between two measurements of a budget.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address of the metrics endpoint (0 disables it).")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address of the health probes.")
@@ -55,6 +57,9 @@ func main() {
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	if clusterPower == "" {
+		clusterPower = energy.KeplerVMPower(hubVM)
+	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	setupLog := ctrl.Log.WithName("setup")
 
@@ -113,7 +118,7 @@ func main() {
 
 	if err := (&controller.EnergyBudgetReconciler{
 		Client:   mgr.GetClient(),
-		Meter:    energy.Meter{Querier: prom, HubVM: hubVM, Step: time.Minute},
+		Meter:    energy.Meter{Querier: prom, ClusterPower: clusterPower, Step: time.Minute},
 		Sleeper:  sleep.Sleeper{Client: mgr.GetClient()},
 		Power:    power,
 		Recorder: mgr.GetEventRecorder("joule-budget"),
@@ -126,7 +131,7 @@ func main() {
 	utilruntime.Must(mgr.AddHealthzCheck("healthz", healthz.Ping))
 	utilruntime.Must(mgr.AddReadyzCheck("readyz", healthz.Ping))
 
-	setupLog.Info("starting", "prometheus", prometheusURL, "hubVM", hubVM, "interval", interval)
+	setupLog.Info("starting", "prometheus", prometheusURL, "clusterPower", clusterPower, "interval", interval)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "running manager")
 		os.Exit(1)
