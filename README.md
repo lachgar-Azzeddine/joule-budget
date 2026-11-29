@@ -1,45 +1,56 @@
 # joule-budget
 
-An energy budget for each tenant of a multi-tenant Kubernetes platform.
+An energy budget for each tenant of a multi-tenant Kubernetes cluster.
 
-Capsule caps how much **capacity** a tenant can hold (CPU, memory, pods). It
-does not see **energy over time**: a cluster left running all night costs the
-tenant nothing. `joule-budget` gives each [Capsule](https://projectcapsule.dev)
-tenant a budget in watt-hours per window, measures what it really uses from
-[Kepler](https://sustainable-computing.io) metrics, and reports it.
+Quotas cap what a tenant may **hold** (CPU, memory, pods). Nothing caps what it
+**spends** over time: a cluster left running all night costs the tenant
+nothing. `joule-budget` gives each [Capsule](https://projectcapsule.dev) tenant
+a budget in watt-hours per window, measures what it really uses, warns, and
+puts the tenant to sleep when it runs out.
 
 ```console
 $ kubectl get energybudgets
-NAME    TENANT   USED (WH)   BUDGET (WH)   USED %   AVG W   STATE    ACTION
-atlas   atlas    1.912       5             38       0.152   Within   Sleep
+NAME   TENANT   USED (WH)   BUDGET (WH)   USED %   AVG W   STATE     ACTION
+demo   demo     1.217       2             60       1.498   Warning   Sleep
 ```
 
-## How a tenant's energy is measured
+## Quickstart
 
-A tenant uses energy in two places:
+On a laptop, with docker, [kind](https://kind.sigs.k8s.io), kubectl and helm:
 
-- **On the hub cluster**, in its namespaces (including the Kamaji control
-  plane of its own Kubernetes cluster). Kepler sees the hub as one VM, so the
-  tenant is charged the hub VM's power times its namespaces' share of the
-  hub's CPU time (cAdvisor), integrated every minute over the window.
-- **On its own worker VMs**, listed in the budget. Their whole energy, from
-  Kepler's per-VM counters, is charged to the tenant.
+```sh
+git clone https://github.com/lachgar-Azzeddine/joule-budget && cd joule-budget
+./hack/quickstart.sh
+kubectl get energybudgets -w
+```
 
-Windows are aligned to UTC: a `24h` window resets at 00:00 UTC.
+The script creates a kind cluster with cert-manager, Capsule, VictoriaMetrics
+and joule-budget (about 2 minutes), then a tenant `demo` running one busy pod
+with a 2 Wh budget per hour. In about 7 minutes it goes `Within` → `Warning` →
+`Sleeping`: its Deployment is scaled to 0 and the tenant is cordoned. Wake it
+by raising the budget:
+
+```sh
+kubectl patch energybudget demo --type merge -p '{"spec":{"budget":"100"}}'
+```
+
+A laptop has no power meter, so the quickstart assumes the cluster draws a
+fixed 30 W (`CLUSTER_WATTS`). Delete it with `kind delete cluster --name joule`.
+
+## The EnergyBudget
 
 ```yaml
 apiVersion: joule.azzhomelab.tech/v1alpha1
 kind: EnergyBudget
 metadata:
-  name: atlas
+  name: demo
 spec:
-  tenant: atlas            # Capsule Tenant
+  tenant: demo             # Capsule Tenant
   budget: "5"              # watt-hours per window
-  window: 24h
+  window: 24h              # aligned to UTC: a 24h window resets at 00:00 UTC
   warnPercent: 80
   onExceeded: Sleep        # or Warn
-  virtualMachines:         # Kepler vm_name of the tenant's workers
-    - atlas-worker-141
+  virtualMachines: []      # optional: worker VMs whose whole energy is charged
 status:
   used: "1.912"
   usedPercent: 38
@@ -47,45 +58,83 @@ status:
   breakdown:
     hub: "0.441"
     virtualMachines: "1.471"
-  state: Within            # Within | Warning | Exceeded
+  state: Within            # Within | Warning | Exceeded | Sleeping
 ```
 
 EnergyBudgets are cluster-scoped: the platform administrator sets them, not
-the tenant.
+the tenant. The controller raises an event at Warning and Exceeded, and exports
+`joule_budget_used_watt_hours` and `joule_budget_watt_hours` per budget for
+dashboards and alerts.
 
-The controller also exports `joule_budget_used_watt_hours` and
-`joule_budget_watt_hours` per budget and tenant for dashboards and alerts.
+## How energy is measured
 
-## Status
+A tenant is charged in two places:
 
-| Step | |
-|---|---|
-| Measure and report usage | done |
-| Sleep and wake: Kamaji control plane and hub workloads | done |
-| Power off the worker VMs (Proxmox API, token from OpenBao via SPIFFE) | done |
-| Image and Helm chart | done |
-| Signed images (cosign, SLSA) | planned |
+- **In the cluster**: the cluster's power times the tenant's share of the
+  cluster's CPU time (cAdvisor `container_cpu_usage_seconds_total` of its
+  namespaces' pods), integrated every minute over the window. The cluster's
+  power is any PromQL expression in watts (`--cluster-power-query`):
+
+  | Where the cluster runs | `--cluster-power-query` |
+  |---|---|
+  | Bare metal with [Kepler](https://sustainable-computing.io) | `kepler_node_cpu_watts{zone="package"}` |
+  | One VM, Kepler on the hypervisor | empty, with `--hub-vm=<vm_name>` (the default) |
+  | No power meter | `vector(30)`, a fixed estimate |
+
+- **On its own worker VMs**, listed in `virtualMachines`: their whole energy,
+  from Kepler's per-VM counters (`kepler_vm_cpu_joules_total`).
+
+The metrics are read from any Prometheus-compatible API (Prometheus,
+VictoriaMetrics).
 
 ## Sleep and wake
 
-With `onExceeded: Sleep`, a tenant over budget is put to sleep until the next
-window:
+With `onExceeded: Sleep`, a tenant over budget sleeps until the next window:
 
-- its Kamaji `TenantControlPlane`s are scaled to 0 (Kamaji reports them `Sleeping`);
 - its Deployments and StatefulSets are scaled to 0, except those a controller
-  owns (the control plane Deployment belongs to its TenantControlPlane);
+  owns;
+- its [Kamaji](https://kamaji.clastix.io) `TenantControlPlane`s, if any, are
+  scaled to 0 (Kamaji reports them `Sleeping`);
 - its Capsule Tenant is cordoned, so its owners cannot create or change anything.
 
 Each object keeps its replicas in the `joule.azzhomelab.tech/replicas-before-sleep`
-annotation, and waking restores exactly what was there. The tenant wakes up when
+annotation, and waking restores exactly what was there. The tenant wakes when
 the next window starts, or as soon as it is back under budget (budget raised,
-`onExceeded: Warn`). While asleep, the controller scales back down anything
-scaled up in the meantime: Capsule's cordon does not cover the `scale`
-subresource. A tenant an administrator cordoned by hand stays cordoned.
+`onExceeded: Warn`). While asleep, anything scaled up again is scaled back
+down: Capsule's cordon does not cover the `scale` subresource. A tenant an
+administrator cordoned by hand stays cordoned.
 
-## Powering VMs off
+## Install
 
-With `power.enabled`, a sleeping tenant's virtual machines are also shut down
+```sh
+helm install joule-budget charts/joule-budget -n joule-system --create-namespace \
+  --set prometheusURL=http://prometheus.monitoring.svc:9090 \
+  --set clusterPowerQuery='kepler_node_cpu_watts{zone="package"}'
+```
+
+Requirements: Capsule, kubelet cAdvisor metrics in a Prometheus-compatible API,
+and a source of power (Kepler, or a fixed estimate).
+
+The chart gives the controller cluster-wide rights only on EnergyBudgets,
+Tenants (to read and cordon them) and events. The rights to scale workloads and
+TenantControlPlanes are in the `joule-budget-tenant` ClusterRole, which the
+chart does not bind: bind it in each tenant namespace, for instance with a
+Capsule `GlobalTenantResource` holding a RoleBinding, so the controller can
+touch nothing outside tenants (or set `bindTenantRoleClusterWide=true`, as the
+quickstart does).
+
+Images are signed keylessly by this repository's CI with cosign, with SLSA
+build provenance attached:
+
+```sh
+cosign verify ghcr.io/lachgar-azzeddine/joule-budget:main \
+  --certificate-identity https://github.com/lachgar-Azzeddine/joule-budget/.github/workflows/ci.yaml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Powering VMs off (Proxmox VE)
+
+With `power.enabled`, a sleeping tenant's worker VMs are also shut down
 through the Proxmox VE API, and started again on wake. The controller only
 touches VMs listed in the budget **and** tagged `tenant-<tenant>` in Proxmox,
 and only restarts the VMs it shut down itself (`status.poweredOff`).
@@ -97,33 +146,13 @@ memory for 10 minutes. The Proxmox API certificate is verified against
 Proxmox's own CA. Give the token a role with only `VM.PowerMgmt` and
 `VM.Audit`, on a pool holding the tenant VMs.
 
-## Requirements
-
-- Capsule (reads `Tenant.status.namespaces`)
-- Kepler, with VM metrics (`kepler_vm_cpu_watts`, `kepler_vm_cpu_joules_total`)
-- kubelet cAdvisor metrics (`container_cpu_usage_seconds_total`, pod cgroups)
-- a Prometheus-compatible API holding both (VictoriaMetrics, Prometheus)
-
-## Install
-
-```sh
-helm install joule-budget charts/joule-budget -n joule-system --create-namespace \
-  --set image.tag=main --set prometheusURL=http://victoria-metrics.monitoring.svc:8428
-```
-
-The chart gives the controller cluster-wide rights only on EnergyBudgets,
-Tenants (to read and cordon them) and events. The rights to scale workloads and
-TenantControlPlanes are in the `joule-budget-tenant` ClusterRole, which the
-chart does not bind: bind it in each tenant namespace, for instance with a
-Capsule `GlobalTenantResource` holding a RoleBinding, so the controller can
-touch nothing outside tenants (or set `bindTenantRoleClusterWide=true`).
-
 ## Development
 
 ```sh
 make test     # unit tests + envtest
 make lint
 make run      # against the current kubeconfig; PROMETHEUS_URL=http://...
+docker build -t joule-budget:dev . && IMAGE=joule-budget:dev ./hack/quickstart.sh
 ```
 
 ## License

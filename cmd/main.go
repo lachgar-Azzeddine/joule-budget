@@ -42,7 +42,7 @@ func main() {
 		spiffeSocket  string
 	)
 	flag.StringVar(&prometheusURL, "prometheus-url", "http://victoria-metrics.monitoring.svc:8428", "Prometheus-compatible API holding Kepler and cAdvisor metrics.")
-	flag.StringVar(&clusterPower, "cluster-power-query", "", "PromQL expression for the power, in watts, of the machine(s) running this cluster (e.g. sum(kepler_node_cpu_watts), or vector(30) for a fixed estimate). Defaults to the Kepler VM named by --hub-vm.")
+	flag.StringVar(&clusterPower, "cluster-power-query", "", "PromQL expression for the power, in watts, of the machine(s) running this cluster (e.g. kepler_node_cpu_watts{zone=\"package\"}, or vector(30) for a fixed estimate). Defaults to the Kepler VM named by --hub-vm.")
 	flag.StringVar(&hubVM, "hub-vm", "hub", "Kepler vm_name of the VM running this cluster, when --cluster-power-query is empty.")
 	flag.DurationVar(&interval, "interval", time.Minute, "Time between two measurements of a budget.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address of the metrics endpoint (0 disables it).")
