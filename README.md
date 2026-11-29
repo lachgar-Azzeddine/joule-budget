@@ -107,7 +107,8 @@ administrator cordoned by hand stays cordoned.
 ## Install
 
 ```sh
-helm install joule-budget charts/joule-budget -n joule-system --create-namespace \
+helm install joule-budget oci://ghcr.io/lachgar-azzeddine/charts/joule-budget --version 0.1.0 \
+  -n joule-system --create-namespace \
   --set prometheusURL=http://prometheus.monitoring.svc:9090 \
   --set clusterPowerQuery='kepler_node_cpu_watts{zone="package"}'
 ```
@@ -123,13 +124,15 @@ Capsule `GlobalTenantResource` holding a RoleBinding, so the controller can
 touch nothing outside tenants (or set `bindTenantRoleClusterWide=true`, as the
 quickstart does).
 
-Images are signed keylessly by this repository's CI with cosign, with SLSA
-build provenance attached:
+The image and the chart are signed keylessly by this repository's CI with
+cosign, with SLSA build provenance attached. For a release:
 
 ```sh
-cosign verify ghcr.io/lachgar-azzeddine/joule-budget:main \
-  --certificate-identity https://github.com/lachgar-Azzeddine/joule-budget/.github/workflows/ci.yaml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+for ref in ghcr.io/lachgar-azzeddine/joule-budget:0.1.0 ghcr.io/lachgar-azzeddine/charts/joule-budget:0.1.0; do
+  cosign verify "$ref" \
+    --certificate-identity https://github.com/lachgar-Azzeddine/joule-budget/.github/workflows/ci.yaml@refs/tags/v0.1.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+done
 ```
 
 ## Powering VMs off (Proxmox VE)

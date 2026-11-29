@@ -1,6 +1,10 @@
 apiVersion: v2
 name: joule-budget
-description: Energy budgets for Capsule tenants, measured from Kepler.
+description: Energy budgets for Kubernetes tenants (Capsule), in watt-hours, with sleep when exceeded.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
+home: https://github.com/lachgar-Azzeddine/joule-budget
+sources:
+  - https://github.com/lachgar-Azzeddine/joule-budget
+keywords: [energy, kepler, capsule, multi-tenancy, sustainability]
