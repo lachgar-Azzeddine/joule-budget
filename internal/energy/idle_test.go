@@ -54,7 +54,7 @@ func TestIdleMeasure(t *testing.T) {
 	start := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 	atlas := Reservation{Namespaces: []string{"atlas-k8s", "atlas-web"}, Requests: 0.23,
 		VirtualMachines: []string{"atlas-worker-141"}, VirtualMachineCPUs: 2}
-	const watts, samples, cores, vms = "avg_over_time", "count_over_time", "container_cpu_usage", "kepler_vm_cpu_watts"
+	const watts, samples, cores, vms = "avg_over_time((clamp_max", "count_over_time", "container_cpu_usage", "kepler_vm_cpu_watts"
 
 	measure := func(t *testing.T, f *fakeFinder, r Reservation, d time.Duration) (IdleSample, bool) {
 		t.Helper()
@@ -123,6 +123,17 @@ func TestIdleMeasure(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCoresQuery(t *testing.T) {
+	// Averaged step by step: a single rate over the whole range would add up
+	// pods that ran one after the other as if they ran together. A step
+	// without pods counts as 0.
+	got := coresQuery([]string{"a", "b"}, 300, 60)
+	want := `avg_over_time((sum(rate(container_cpu_usage_seconds_total{namespace=~"^(a|b)$",id=~"` + podCgroups + `"}[2m])) or vector(0))[300s:60s])`
+	if got != want {
+		t.Errorf("coresQuery:\n got %s\nwant %s", got, want)
+	}
 }
 
 func TestSplit(t *testing.T) {

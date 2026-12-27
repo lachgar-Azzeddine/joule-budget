@@ -86,7 +86,7 @@ func (m IdleMeter) Measure(ctx context.Context, r Reservation, start, end time.T
 	covered := math.Min(samples/float64(rng/step), 1)
 	s := IdleSample{Reserved: r.Requests, Seconds: covered * float64(rng)}
 	if len(r.Namespaces) > 0 {
-		used, _, err := m.Querier.Lookup(ctx, coresQuery(r.Namespaces, max(rng, 120)), end)
+		used, _, err := m.Querier.Lookup(ctx, coresQuery(r.Namespaces, rng, step), end)
 		if err != nil {
 			return IdleSample{}, false, fmt.Errorf("used cpu: %w", err)
 		}
@@ -109,10 +109,13 @@ func AverageQuery(power string, rng, step int64) string {
 	return fmt.Sprintf(`avg_over_time((%s)[%ds:%ds])`, power, rng, step)
 }
 
-// coresQuery is the CPU used by the namespaces' pods, in cores.
-func coresQuery(namespaces []string, rng int64) string {
-	return fmt.Sprintf(`sum(rate(container_cpu_usage_seconds_total{namespace=~"%s",id=~"%s"}[%ds]))`,
-		anyOf(namespaces), podCgroups, rng)
+// coresQuery is the average CPU used by the namespaces' pods, in cores. It
+// averages the sum at each step: one rate over the whole range would count pods
+// that ran one after the other as if they ran together.
+func coresQuery(namespaces []string, rng, step int64) string {
+	used := fmt.Sprintf(`sum(rate(container_cpu_usage_seconds_total{namespace=~"%s",id=~"%s"}[2m])) or vector(0)`,
+		anyOf(namespaces), podCgroups)
+	return AverageQuery(used, rng, step)
 }
 
 // runningQuery counts the VMs that are running.
