@@ -60,10 +60,14 @@ var (
 		Name: "joule_budget_watt_hours",
 		Help: "Energy budget of the tenant per window, in watt-hours.",
 	}, []string{"budget", "tenant"})
+	idleWh = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "joule_budget_idle_watt_hours",
+		Help: "Tenant's share of the idle energy in the current window, in watt-hours. Absent while unknown.",
+	}, []string{"budget", "tenant"})
 )
 
 func init() {
-	metrics.Registry.MustRegister(usedWh, budgetWh)
+	metrics.Registry.MustRegister(usedWh, budgetWh, idleWh)
 }
 
 // EnergyBudgetReconciler measures each tenant's energy and reports it in the budget's status.
@@ -71,6 +75,10 @@ type EnergyBudgetReconciler struct {
 	client.Client
 	Meter   Meter
 	Sleeper Sleeper
+	// Idle is optional: without it, idle energy is not reported.
+	Idle IdleMeter
+	// Pods reads the pods of tenant namespaces, for what they reserve (with Idle).
+	Pods client.Reader
 	// Power is optional: without it, virtual machines keep running while asleep.
 	Power    Power
 	Recorder recorder.EventRecorder
@@ -96,6 +104,7 @@ func (r *EnergyBudgetReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if apierrors.IsNotFound(err) {
 			usedWh.DeletePartialMatch(prometheus.Labels{"budget": req.Name})
 			budgetWh.DeletePartialMatch(prometheus.Labels{"budget": req.Name})
+			idleWh.DeletePartialMatch(prometheus.Labels{"budget": req.Name})
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -132,7 +141,12 @@ func (r *EnergyBudgetReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	eb.Status.WindowStart = &metav1.Time{Time: start}
 	eb.Status.LastMeasured = &metav1.Time{Time: now}
 	eb.Status.Used = energy.Format(used)
-	eb.Status.UsedPercent = percent(used, budget)
+	r.measureIdle(ctx, &eb, namespaces, start, now)
+	charged, what := used, "used"
+	if eb.Spec.Charge == joulev1alpha1.ChargeUsageAndIdle {
+		charged, what = used+energy.WattHours(idleJoules(&eb)), "used, idle included,"
+	}
+	eb.Status.UsedPercent = percent(charged, budget)
 	eb.Status.AverageWatts = energy.Format(usage.Total() / math.Max(now.Sub(start).Seconds(), 1))
 	eb.Status.Breakdown = joulev1alpha1.EnergyUsage{
 		Hub:             energy.Format(energy.WattHours(usage.Hub)),
@@ -150,11 +164,16 @@ func (r *EnergyBudgetReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Sleeping has its own events (TenantSleeping, TenantAwake)
 	if eb.Status.State != previous && eb.Status.State != joulev1alpha1.StateWithin && eb.Status.State != joulev1alpha1.StateSleeping {
 		r.event(&eb, corev1.EventTypeWarning, "Budget"+string(eb.Status.State),
-			"tenant %s used %s of %s Wh (%d%%)", eb.Spec.Tenant, eb.Status.Used, eb.Spec.Budget.String(), eb.Status.UsedPercent)
+			"tenant %s %s %s of %s Wh (%d%%)", eb.Spec.Tenant, what, energy.Format(charged), eb.Spec.Budget.String(), eb.Status.UsedPercent)
 	}
 
 	usedWh.WithLabelValues(eb.Name, eb.Spec.Tenant).Set(used)
 	budgetWh.WithLabelValues(eb.Name, eb.Spec.Tenant).Set(budget)
+	if eb.Status.Idle != nil && eb.Status.Idle.Share != "" {
+		idleWh.WithLabelValues(eb.Name, eb.Spec.Tenant).Set(energy.WattHours(idleJoules(&eb)))
+	} else {
+		idleWh.DeletePartialMatch(prometheus.Labels{"budget": eb.Name})
+	}
 
 	return r.finish(ctx, &eb, before)
 }

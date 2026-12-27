@@ -23,6 +23,9 @@ spec:
     - jsonPath: .status.used
       name: Used (Wh)
       type: string
+    - jsonPath: .status.idle.share
+      name: Idle (Wh)
+      type: string
     - jsonPath: .spec.budget
       name: Budget (Wh)
       type: string
@@ -76,6 +79,15 @@ spec:
                   (e.g. "5" or "500m").
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+              charge:
+                default: Usage
+                description: |-
+                  Charge is what counts against the budget: only the energy used, or also
+                  the tenant's share of the idle energy.
+                enum:
+                - Usage
+                - UsageAndIdle
+                type: string
               onExceeded:
                 default: Warn
                 description: OnExceeded is what happens once the whole budget is used.
@@ -88,6 +100,13 @@ spec:
                   applies to.
                 minLength: 1
                 type: string
+              virtualMachineCPUs:
+                description: |-
+                  VirtualMachineCPUs is the number of vCPUs of each of these VMs. It is
+                  needed to share idle energy when the tenant has VMs.
+                format: int32
+                minimum: 1
+                type: integer
               virtualMachines:
                 description: |-
                   VirtualMachines are the tenant's worker VMs, as Kepler names them (vm_name).
@@ -135,7 +154,7 @@ spec:
                     type: string
                 type: object
               conditions:
-                description: 'Conditions: Measured, Asleep.'
+                description: 'Conditions: Measured, Asleep, IdleMeasured.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -194,6 +213,43 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              idle:
+                description: |-
+                  Idle is the tenant's share of the idle energy. Absent when idle power is
+                  not configured.
+                properties:
+                  coveragePercent:
+                    description: CoveragePercent is the part of the window so far
+                      that was measured.
+                    format: int32
+                    type: integer
+                  joules:
+                    description: Joules is Share before rounding, to add to at the
+                      next measurement.
+                    type: string
+                  measuredSeconds:
+                    description: MeasuredSeconds is the time of the window that was
+                      measured.
+                    format: int64
+                    type: integer
+                  measuredUntil:
+                    description: MeasuredUntil is where the next measurement starts.
+                    format: date-time
+                    type: string
+                  reservedCPU:
+                    description: |-
+                      ReservedCPU is the CPU the tenant holds, in cores: what its pods request,
+                      or use when that is more, and the vCPUs of its running VMs.
+                    type: string
+                  share:
+                    description: Share is the tenant's idle energy, in watt-hours.
+                      Empty while unknown.
+                    type: string
+                  sharePercent:
+                    description: SharePercent is ReservedCPU as a share of the machine's
+                      CPUs.
+                    type: string
+                type: object
               lastMeasured:
                 description: LastMeasured is when the usage was last measured.
                 format: date-time
@@ -228,7 +284,8 @@ spec:
                 description: Used is the energy used in the current window, in watt-hours.
                 type: string
               usedPercent:
-                description: UsedPercent is Used as a share of the budget.
+                description: UsedPercent is what is charged (see spec.charge) as a
+                  share of the budget.
                 format: int32
                 type: integer
               windowStart:
