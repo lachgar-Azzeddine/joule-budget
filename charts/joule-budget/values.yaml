@@ -11,6 +11,19 @@ prometheusURL: http://victoria-metrics.monitoring.svc:8428
 clusterPowerQuery: ""
 # Kepler vm_name of the VM running this cluster (when clusterPowerQuery is empty)
 hubVM: hub
+# Share the machine's idle power between tenants, by the CPU they reserve.
+idle:
+  # PromQL expression for the idle power, in watts, that is not already charged
+  # as usage. Measure your machine's own value (see the README), for instance
+  # 
+  # clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone="package"}[2m])), 2.8)
+  # Empty: off.
+  powerQuery: ""
+  # number of CPUs (hardware threads) of the machine; required with powerQuery
+  machineCPUs: ""
+  # PromQL expression for the machine's whole power, e.g.
+  # sum(rate(kepler_node_cpu_joules_total{zone="package"}[2m])); exports joule_machine_watts
+  machinePowerQuery: ""
 # time between two measurements of a budget
 interval: 1m
 

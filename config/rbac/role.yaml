@@ -5,6 +5,13 @@ metadata:
   name: joule-budget
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+- apiGroups:
   - apps
   resources:
   - deployments

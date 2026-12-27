@@ -12,7 +12,7 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-const testIdlePower = `clamp_max(sum(kepler_node_cpu_idle_watts{zone="package"}), 2.8)`
+const testIdlePower = `clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone="package"}[2m])), 2.8)`
 
 // fakeFinder answers by substring; a query with no answer finds nothing.
 type fakeFinder struct {

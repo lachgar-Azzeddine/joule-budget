@@ -39,13 +39,17 @@ subjects:
     name: joule-budget
     namespace: {{ .Release.Namespace }}
 ---
-# Inside tenant namespaces only: sleep and wake the tenant's workloads.
+# Inside tenant namespaces only: sleep and wake the tenant's workloads, and read
+# what its pods reserve (for its share of idle power).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: joule-budget-tenant
   labels: {{- include "joule-budget.labels" . | nindent 4 }}
 rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "list", "patch"]

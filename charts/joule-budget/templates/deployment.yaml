@@ -30,6 +30,13 @@ spec:
             - --cluster-power-query={{ . }}
             {{- end }}
             - --interval={{ .Values.interval }}
+            {{- if .Values.idle.powerQuery }}
+            - {{ printf "--idle-power-query=%s" .Values.idle.powerQuery | quote }}
+            - --machine-cpus={{ required "idle.machineCPUs is required with idle.powerQuery" .Values.idle.machineCPUs }}
+            {{- with .Values.idle.machinePowerQuery }}
+            - {{ printf "--machine-power-query=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.power.enabled }}
             - --proxmox-url={{ required "power.proxmoxURL is required" .Values.power.proxmoxURL }}
             - --proxmox-ca=/etc/joule-budget/proxmox-ca.pem

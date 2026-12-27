@@ -40,10 +40,16 @@ func main() {
 		openbaoRole   string
 		openbaoSecret string
 		spiffeSocket  string
+		idlePower     string
+		machineCPUs   float64
+		machinePower  string
 	)
 	flag.StringVar(&prometheusURL, "prometheus-url", "http://victoria-metrics.monitoring.svc:8428", "Prometheus-compatible API holding Kepler and cAdvisor metrics.")
 	flag.StringVar(&clusterPower, "cluster-power-query", "", "PromQL expression for the power, in watts, of the machine(s) running this cluster (e.g. kepler_node_cpu_watts{zone=\"package\"}, or vector(30) for a fixed estimate). Defaults to the Kepler VM named by --hub-vm.")
 	flag.StringVar(&hubVM, "hub-vm", "hub", "Kepler vm_name of the VM running this cluster, when --cluster-power-query is empty.")
+	flag.StringVar(&idlePower, "idle-power-query", "", "PromQL expression for the idle power of the machine, in watts, that is not already charged as usage (e.g. clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone=\"package\"}[2m])), 2.8)). Empty: idle energy is not reported.")
+	flag.Float64Var(&machineCPUs, "machine-cpus", 0, "Number of CPUs (hardware threads) of the machine, to share its idle power by reserved CPU. Needed with --idle-power-query.")
+	flag.StringVar(&machinePower, "machine-power-query", "", "PromQL expression for the whole power of the machine, in watts, to export joule_machine_watts. Optional, with --idle-power-query.")
 	flag.DurationVar(&interval, "interval", time.Minute, "Time between two measurements of a budget.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address of the metrics endpoint (0 disables it).")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address of the health probes.")
@@ -62,6 +68,10 @@ func main() {
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	setupLog := ctrl.Log.WithName("setup")
+	if (idlePower == "") != (machineCPUs <= 0) || (machinePower != "" && idlePower == "") {
+		setupLog.Info("--idle-power-query and --machine-cpus go together, and --machine-power-query needs both")
+		os.Exit(1)
+	}
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -116,16 +126,30 @@ func main() {
 		setupLog.Info("powering tenant VMs", "proxmox", proxmoxURL, "openbao", openbaoURL, "secret", openbaoSecret)
 	}
 
-	if err := (&controller.EnergyBudgetReconciler{
+	reconciler := &controller.EnergyBudgetReconciler{
 		Client:   mgr.GetClient(),
 		Meter:    energy.Meter{Querier: prom, ClusterPower: clusterPower, Step: time.Minute},
 		Sleeper:  sleep.Sleeper{Client: mgr.GetClient()},
 		Power:    power,
 		Recorder: mgr.GetEventRecorder("joule-budget"),
 		Interval: interval,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if idlePower != "" {
+		// Pods are read directly, in tenant namespaces only: caching them would
+		// need the right to watch every pod of the cluster.
+		reconciler.Pods = mgr.GetAPIReader()
+		reconciler.Idle = energy.IdleMeter{Querier: prom, Power: idlePower, MachineCPUs: machineCPUs, Step: time.Minute}
+		setupLog.Info("sharing idle power", "query", idlePower, "machineCPUs", machineCPUs)
+	}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "setting up controller")
 		os.Exit(1)
+	}
+	if machinePower != "" {
+		if err := mgr.Add(&controller.MachineMap{Reconciler: reconciler, Finder: prom, MachinePower: machinePower, IdlePower: idlePower}); err != nil {
+			setupLog.Error(err, "setting up the machine map")
+			os.Exit(1)
+		}
 	}
 
 	utilruntime.Must(mgr.AddHealthzCheck("healthz", healthz.Ping))
