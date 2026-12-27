@@ -10,8 +10,8 @@ puts the tenant to sleep when it runs out.
 
 ```console
 $ kubectl get energybudgets
-NAME   TENANT   USED (WH)   IDLE (WH)   BUDGET (WH)   USED %   AVG W   STATE     ACTION
-demo   demo     1.217       0.102       2             60       1.498   Warning   Sleep
+NAME   TENANT   USED (WH)   IDLE (WH)   BUDGET (WH)   USED %   AVG W    STATE      ACTION
+demo   demo     2.246       0.042       2             112      13.210   Sleeping   Sleep
 ```
 
 It can also show who answers for the energy a machine burns while doing nothing:
