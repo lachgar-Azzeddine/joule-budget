@@ -10,9 +10,12 @@ puts the tenant to sleep when it runs out.
 
 ```console
 $ kubectl get energybudgets
-NAME   TENANT   USED (WH)   BUDGET (WH)   USED %   AVG W   STATE     ACTION
-demo   demo     1.217       2             60       1.498   Warning   Sleep
+NAME   TENANT   USED (WH)   IDLE (WH)   BUDGET (WH)   USED %   AVG W   STATE     ACTION
+demo   demo     1.217       0.102       2             60       1.498   Warning   Sleep
 ```
+
+It can also show who answers for the energy a machine burns while doing nothing:
+see [Idle power](#idle-power).
 
 ## Quickstart
 
@@ -51,6 +54,8 @@ spec:
   warnPercent: 80
   onExceeded: Sleep        # or Warn
   virtualMachines: []      # optional: worker VMs whose whole energy is charged
+  virtualMachineCPUs: 2    # vCPUs of each of them, to share idle power
+  charge: Usage            # or UsageAndIdle
 status:
   used: "1.912"
   usedPercent: 38
@@ -87,6 +92,72 @@ A tenant is charged in two places:
 The metrics are read from any Prometheus-compatible API (Prometheus,
 VictoriaMetrics).
 
+## Idle power
+
+A machine draws power even when nobody uses it. Usage does not show who that is
+for: a tenant can hold half of the machine and use none of it. On our reference
+machine, one tenant used 3.6 Wh in a day out of 289.4 Wh.
+
+With `idle.powerQuery` and `idle.machineCPUs` set, each budget also reports the
+tenant's share of the idle energy:
+
+```
+idle share = idle power x reserved CPU / machine CPUs
+```
+
+Reserved CPU is what the tenant's pods request, or use when that is more, plus
+the vCPUs of its running `virtualMachines` (set `virtualMachineCPUs`). A
+sleeping tenant reserves nothing.
+
+```yaml
+status:
+  used: "3.630"
+  idle:
+    share: "7.490"         # Wh in this window
+    reservedCPU: "2.230"
+    sharePercent: "11.15"
+    coveragePercent: 100   # part of the window that was measured
+```
+
+**Idle is only reported by default.** With `charge: UsageAndIdle` it also counts
+against the budget: raise the budget first, or the tenant may go to sleep for
+energy it never used. When idle cannot be measured, `share` keeps its last value
+(or stays empty) and the `IdleMeasured` condition says why.
+
+### Measure your machine's idle power
+
+No method we tried could find it from normal use: on the reference machine they
+were 25% to 270% too high, because the machine is never really idle. So measure it:
+
+1. Stop everything that is not the operating system (VMs, or drain the node).
+2. Wait a minute, then read the energy counter:
+   `E1=$(sudo cat /sys/class/powercap/intel-rapl:0/energy_uj)`
+3. Wait 60 seconds and read it again as `E2`.
+4. Idle power in watts is `(E2 - E1) / 60000000`. Repeat, and keep the average.
+5. Start everything again and set the value, here 2.8 W on a 20-thread CPU:
+
+```yaml
+idle:
+  powerQuery: clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone="package"}[2m])), 2.8)
+  machineCPUs: 20
+  machinePowerQuery: sum(rate(kepler_node_cpu_joules_total{zone="package"}[2m]))
+```
+
+`clamp_max` keeps idle from being charged twice: Kepler's active power already
+contains part of it when the CPU is busy. For the same reason, on bare metal set
+`clusterPowerQuery` to `kepler_node_cpu_active_watts{zone="package"}`, because
+`kepler_node_cpu_watts` already spreads idle by usage.
+
+### Where every watt goes
+
+`machinePowerQuery` adds `joule_machine_watts{part}`, four parts that add up to
+the machine's measured power: `used` by tenants, `idle_tenants`,
+`idle_unallocated`, and `platform` (everything else, other VMs included).
+`joule_budget_idle_watt_hours` holds each tenant's idle share.
+
+Limits: one VM size per tenant, declared and not discovered; CPU package power
+only; tenants without an EnergyBudget are part of `platform`.
+
 ## Sleep and wake
 
 With `onExceeded: Sleep`, a tenant over budget sleeps until the next window:
@@ -118,7 +189,7 @@ and a source of power (Kepler, or a fixed estimate).
 
 The chart gives the controller cluster-wide rights only on EnergyBudgets,
 Tenants (to read and cordon them) and events. The rights to scale workloads and
-TenantControlPlanes are in the `joule-budget-tenant` ClusterRole, which the
+TenantControlPlanes, and to read pods, are in the `joule-budget-tenant` ClusterRole, which the
 chart does not bind: bind it in each tenant namespace, for instance with a
 Capsule `GlobalTenantResource` holding a RoleBinding, so the controller can
 touch nothing outside tenants (or set `bindTenantRoleClusterWide=true`, as the

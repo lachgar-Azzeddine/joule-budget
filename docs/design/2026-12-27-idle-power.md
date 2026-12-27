@@ -1,6 +1,6 @@
 # v0.2: who pays for idle power
 
-Status: draft, waiting for approval
+Status: approved on 2026-12-27
 
 ## Why
 
@@ -10,12 +10,12 @@ tenant worker VM:
 
 | | Wh | |
 |---|---|---|
-| Whole CPU package | 284.2 | 100% |
-| Tenant `atlas`, as v0.1 charges it | 3.4 | 1.2% |
-| True idle (2.8 W, measured with every VM off) | 67.2 | 23.6% |
-| Everything else: the platform | 213.6 | 75.2% |
+| Whole CPU package | 289.4 | 100% |
+| Tenant `atlas`, as v0.1 charges it | 3.6 | 1.3% |
+| True idle (2.8 W, measured with every VM off) | 67.2 | 23.2% |
+| Everything else: the platform | 218.6 | 75.5% |
 
-v0.2 makes the other 98.8% visible and gives each tenant its fair part of the idle, without
+v0.2 makes the other 98.7% visible and gives each tenant its fair part of the idle, without
 changing what anybody is charged unless the administrator asks for it.
 
 ## Goals
@@ -66,9 +66,13 @@ to "unallocated". The machine's idle power itself does not drop.
 Kepler's active power is `total x CPU usage`, so at high load it already contains part of the
 idle. Idle is therefore limited to what Kepler left unattributed, in the query itself:
 
-    clamp_max(sum(kepler_node_cpu_idle_watts{zone="package"}), 2.8)
+    clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone="package"}[2m])), 2.8)
 
-This matters in practice: over 28 days the unattributed power went down to 1.1 W under load.
+The reference machine is never that busy: over 28 days, 2-minute averages of the unattributed
+power stayed above 10 W. A machine running near full load would be charged twice without it.
+
+The query uses Kepler's energy counters, not `kepler_node_cpu_watts`: reading that gauge once a
+minute misses spikes and was 2% low over a day, while the counters matched the exact energy.
 If Kepler is down the query returns nothing, which means "unknown".
 
 On bare metal, `--cluster-power-query` must then be `kepler_node_cpu_active_watts`, because
@@ -79,7 +83,7 @@ On bare metal, `--cluster-power-query` must then be `kepler_node_cpu_active_watt
 ```console
 $ kubectl get energybudgets
 NAME    TENANT   USED (WH)   IDLE (WH)   BUDGET (WH)   USED %   STATE    ACTION
-atlas   atlas    3.380       7.490       5             67       Within   Sleep
+atlas   atlas    3.630       7.490       5             72       Within   Sleep
 ```
 
 ```yaml
@@ -88,8 +92,8 @@ spec:
   virtualMachines: [atlas-worker-141]
   virtualMachineCPUs: 2      # new: vCPUs of each listed VM
 status:
-  used: "3.380"              # unchanged meaning
-  usedPercent: 67            # of what `charge` selects
+  used: "3.630"              # unchanged meaning
+  usedPercent: 72            # of what `charge` selects
   idle:
     share: "7.490"           # Wh in this window
     reservedCPU: "2.230"
@@ -99,7 +103,7 @@ status:
     - type: IdleMeasured     # False, with a reason, when unknown
 ```
 
-With `UsageAndIdle`, `atlas` would need 10.9 Wh on a normal day, so its budget of 5 would put it
+With `UsageAndIdle`, `atlas` would need 11.1 Wh on a normal day, so its budget of 5 would put it
 to sleep every day. The README warns to raise the budget first.
 
 New metrics:
@@ -116,7 +120,7 @@ New metrics:
 |---|---|
 | `--idle-power-query` / `idle.powerQuery` | the `clamp_max` query above |
 | `--machine-cpus` / `idle.machineCPUs` | `20` |
-| `--machine-power-query` / `idle.machinePowerQuery` | `sum(kepler_node_cpu_watts{zone="package"})`, optional, only for `joule_machine_watts` |
+| `--machine-power-query` / `idle.machinePowerQuery` | `sum(rate(kepler_node_cpu_joules_total{zone="package"}[2m]))`, optional, only for `joule_machine_watts` |
 
 Without the first two nothing changes from v0.1. An upgrade alone changes no number, state or
 sleep decision.

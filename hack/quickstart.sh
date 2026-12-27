@@ -8,12 +8,14 @@
 #   kubectl get energybudgets -w
 #
 # There is no power meter on a laptop, so the cluster is assumed to draw a
-# fixed CLUSTER_WATTS; on real hardware, point --cluster-power-query at Kepler.
+# fixed CLUSTER_WATTS for its work, plus IDLE_WATTS at rest; on real hardware, point --cluster-power-query at Kepler.
 # Requires docker, kind, kubectl and helm. Delete with: kind delete cluster --name joule
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-joule}
 CLUSTER_WATTS=${CLUSTER_WATTS:-30}
+IDLE_WATTS=${IDLE_WATTS:-5}
+CPUS=$(docker info --format '{{.NCPU}}')
 IMAGE=${IMAGE:-ghcr.io/lachgar-azzeddine/joule-budget:main}
 CERT_MANAGER_VERSION=v1.21.3
 CAPSULE_VERSION=0.15.2
@@ -70,6 +72,8 @@ helm upgrade --install joule-budget "$CHART" -n joule-system --create-namespace 
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
   --set prometheusURL=http://victoria-metrics.monitoring.svc:8428 \
   --set clusterPowerQuery="vector($CLUSTER_WATTS)" \
+  --set idle.powerQuery="vector($IDLE_WATTS)" --set idle.machineCPUs="$CPUS" \
+  --set idle.machinePowerQuery="vector($((CLUSTER_WATTS + IDLE_WATTS)))" \
   --set bindTenantRoleClusterWide=true --wait --timeout 3m >/dev/null
 
 step "tenant demo: one namespace, a busy pod, a 2 Wh budget per hour"
