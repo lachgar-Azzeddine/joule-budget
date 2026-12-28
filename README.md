@@ -178,10 +178,16 @@ administrator cordoned by hand stays cordoned.
 ## Install
 
 ```sh
-helm install joule-budget oci://ghcr.io/lachgar-azzeddine/charts/joule-budget --version 0.1.0 \
+helm install joule-budget oci://ghcr.io/lachgar-azzeddine/charts/joule-budget --version 0.2.0 \
   -n joule-system --create-namespace \
   --set prometheusURL=http://prometheus.monitoring.svc:9090 \
   --set clusterPowerQuery='kepler_node_cpu_watts{zone="package"}'
+```
+
+Upgrading from 0.1.0: Helm does not update CRDs, so update this one first.
+
+```sh
+kubectl apply -f https://raw.githubusercontent.com/lachgar-Azzeddine/joule-budget/v0.2.0/charts/joule-budget/crds/joule.azzhomelab.tech_energybudgets.yaml
 ```
 
 Requirements: Capsule, kubelet cAdvisor metrics in a Prometheus-compatible API,
@@ -199,9 +205,9 @@ The image and the chart are signed keylessly by this repository's CI with
 cosign, with SLSA build provenance attached. For a release:
 
 ```sh
-for ref in ghcr.io/lachgar-azzeddine/joule-budget:0.1.0 ghcr.io/lachgar-azzeddine/charts/joule-budget:0.1.0; do
+for ref in ghcr.io/lachgar-azzeddine/joule-budget:0.2.0 ghcr.io/lachgar-azzeddine/charts/joule-budget:0.2.0; do
   cosign verify "$ref" \
-    --certificate-identity https://github.com/lachgar-Azzeddine/joule-budget/.github/workflows/ci.yaml@refs/tags/v0.1.0 \
+    --certificate-identity https://github.com/lachgar-Azzeddine/joule-budget/.github/workflows/ci.yaml@refs/tags/v0.2.0 \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 done
 ```
