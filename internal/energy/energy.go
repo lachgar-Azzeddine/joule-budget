@@ -40,7 +40,10 @@ type Meter struct {
 	// ClusterPower is a PromQL expression for the power, in watts, of the
 	// machine running this cluster (see KeplerVMPower).
 	ClusterPower string
-	// Step is the resolution of the hub share integration.
+	// Idle is the machine's measured idle power. Zero: Kepler's own split
+	// between active and idle is used.
+	Idle MeasuredIdle
+	// Step is the resolution of the integration.
 	Step time.Duration
 }
 
@@ -75,7 +78,11 @@ func (m Meter) Measure(ctx context.Context, t Tenant, start, end time.Time) (Usa
 		}
 		u.Hub = v
 	}
-	if q := VMQuery(t.VirtualMachines, rng); q != "" {
+	q := VMQuery(t.VirtualMachines, rng)
+	if m.Idle > 0 && len(t.VirtualMachines) > 0 {
+		q = integral(m.Idle.VMPower(t.VirtualMachines), rng, step)
+	}
+	if q != "" {
 		v, err := m.Querier.Scalar(ctx, q, end)
 		if err != nil {
 			return u, fmt.Errorf("virtual machines: %w", err)
@@ -95,9 +102,13 @@ func HubQuery(power string, namespaces []string, rng, step int64) string {
 		`sum(rate(container_cpu_usage_seconds_total{namespace=~"%s",id=~"%s"}[2m]))`+
 			` / sum(rate(container_cpu_usage_seconds_total{id="/"}[2m]))`,
 		anyOf(namespaces), podCgroups)
-	return fmt.Sprintf(
-		`sum_over_time((sum(%s) * scalar(%s))[%ds:%ds]) * %d`,
-		power, share, rng, step, step)
+	return integral(fmt.Sprintf(`sum(%s) * scalar(%s)`, power, share), rng, step)
+}
+
+// integral is the energy, in joules, of a power expression over the last rng
+// seconds.
+func integral(power string, rng, step int64) string {
+	return fmt.Sprintf(`sum_over_time((%s)[%ds:%ds]) * %d`, power, rng, step, step)
 }
 
 // VMQuery is the energy, in joules, of the VMs over the last rng seconds.

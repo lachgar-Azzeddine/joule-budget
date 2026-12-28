@@ -92,13 +92,47 @@ A tenant is charged in two places:
 The metrics are read from any Prometheus-compatible API (Prometheus,
 VictoriaMetrics).
 
+### Set your idle power, or usage is far too low
+
+Kepler calls active only the machine's power times its CPU usage: one busy CPU
+out of 20 gets about 1/20 of the power, and the rest is called idle. On our
+reference machine one busy vCPU added 14.4 W, and Kepler gave its VM 1.4 W.
+
+With `idle.watts` set to the [measured idle power](#measure-your-machines-idle-power),
+all the power above it is charged to what runs, by CPU time:
+
+```
+usage = share of CPU time x (machine power - idle power)
+```
+
+One VM on that machine, against the power its load added:
+
+| Load | Added | Kepler alone | With `idle.watts` |
+|---|---|---|---|
+| 1 vCPU | 14.4 W | 1.4 W | 13.6 W |
+| 2 vCPUs | 17.7 W | 3.2 W | 19.1 W |
+| 4 vCPUs | 21.1 W | 6.8 W | 24.8 W |
+| 8 vCPUs | 23.8 W | 14.9 W | 29.8 W |
+
+It is a share, not a measure of each tenant: every busy CPU adds less power than
+the one before, but all pay the same per CPU second. So on a busy machine a
+tenant is charged more than its load alone added (25% more at 8 vCPUs). The
+total is always what the machine drew.
+
+**Turning it on raises usage a lot** (about 10 times on our mostly quiet
+machine). Raise the budgets in the same change, or tenants may go to sleep.
+
+It works when the cluster is one VM, or on tenants' VMs, with Kepler on the host.
+On bare metal, set `clusterPowerQuery` to
+`clamp_min(sum(rate(kepler_node_cpu_joules_total{zone="package"}[2m])) - 2.8, 0)`.
+
 ## Idle power
 
 A machine draws power even when nobody uses it. Usage does not show who that is
 for: a tenant can hold half of the machine and use none of it. On our reference
 machine, one tenant used 3.6 Wh in a day out of 289.4 Wh.
 
-With `idle.powerQuery` and `idle.machineCPUs` set, each budget also reports the
+With `idle.watts` and `idle.machineCPUs` set, each budget also reports the
 tenant's share of the idle energy:
 
 ```
@@ -138,19 +172,16 @@ were 25% to 270% too high, because the machine is never really idle. So measure 
 
 ```yaml
 idle:
-  powerQuery: clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone="package"}[2m])), 2.8)
+  watts: 2.8
   machineCPUs: 20
-  machinePowerQuery: sum(rate(kepler_node_cpu_joules_total{zone="package"}[2m]))
 ```
 
-`clamp_max` keeps idle from being charged twice: Kepler's active power already
-contains part of it when the CPU is busy. For the same reason, on bare metal set
-`clusterPowerQuery` to `kepler_node_cpu_active_watts{zone="package"}`, because
-`kepler_node_cpu_watts` already spreads idle by usage.
+Without Kepler's node counters, set `powerQuery` (idle power not already charged
+as usage) and `machinePowerQuery` instead of `watts`.
 
 ### Where every watt goes
 
-`machinePowerQuery` adds `joule_machine_watts{part}`, four parts that add up to
+`watts` (or `machinePowerQuery`) adds `joule_machine_watts{part}`, four parts that add up to
 the machine's measured power: `used` by tenants, `idle_tenants`,
 `idle_unallocated`, and `platform` (everything else, other VMs included).
 `joule_budget_idle_watt_hours` holds each tenant's idle share.

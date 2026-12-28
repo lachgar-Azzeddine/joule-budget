@@ -30,7 +30,13 @@ spec:
             - --cluster-power-query={{ . }}
             {{- end }}
             - --interval={{ .Values.interval }}
-            {{- if .Values.idle.powerQuery }}
+            {{- if .Values.idle.watts }}
+            {{- if or .Values.idle.powerQuery .Values.idle.machinePowerQuery }}
+            {{- fail "idle.watts replaces idle.powerQuery and idle.machinePowerQuery: remove them" }}
+            {{- end }}
+            - --idle-watts={{ .Values.idle.watts }}
+            - --machine-cpus={{ required "idle.machineCPUs is required with idle.watts" .Values.idle.machineCPUs }}
+            {{- else if .Values.idle.powerQuery }}
             - {{ printf "--idle-power-query=%s" .Values.idle.powerQuery | quote }}
             - --machine-cpus={{ required "idle.machineCPUs is required with idle.powerQuery" .Values.idle.machineCPUs }}
             {{- with .Values.idle.machinePowerQuery }}

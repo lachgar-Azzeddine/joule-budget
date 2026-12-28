@@ -43,10 +43,12 @@ func main() {
 		idlePower     string
 		machineCPUs   float64
 		machinePower  string
+		idleWatts     float64
 	)
 	flag.StringVar(&prometheusURL, "prometheus-url", "http://victoria-metrics.monitoring.svc:8428", "Prometheus-compatible API holding Kepler and cAdvisor metrics.")
 	flag.StringVar(&clusterPower, "cluster-power-query", "", "PromQL expression for the power, in watts, of the machine(s) running this cluster (e.g. kepler_node_cpu_watts{zone=\"package\"}, or vector(30) for a fixed estimate). Defaults to the Kepler VM named by --hub-vm.")
 	flag.StringVar(&hubVM, "hub-vm", "hub", "Kepler vm_name of the VM running this cluster, when --cluster-power-query is empty.")
+	flag.Float64Var(&idleWatts, "idle-watts", 0, "Measured idle power of the machine, in watts. All power above it is charged to what runs, by CPU time, instead of Kepler's active power only. Replaces --idle-power-query and --machine-power-query; needs --machine-cpus. One machine, measured by Kepler.")
 	flag.StringVar(&idlePower, "idle-power-query", "", "PromQL expression for the idle power of the machine, in watts, that is not already charged as usage (e.g. clamp_max(sum(rate(kepler_node_cpu_idle_joules_total{zone=\"package\"}[2m])), 2.8)). Empty: idle energy is not reported.")
 	flag.Float64Var(&machineCPUs, "machine-cpus", 0, "Number of CPUs (hardware threads) of the machine, to share its idle power by reserved CPU. Needed with --idle-power-query.")
 	flag.StringVar(&machinePower, "machine-power-query", "", "PromQL expression for the whole power of the machine, in watts, to export joule_machine_watts. Optional, with --idle-power-query.")
@@ -63,13 +65,24 @@ func main() {
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
-	if clusterPower == "" {
-		clusterPower = energy.KeplerVMPower(hubVM)
-	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	setupLog := ctrl.Log.WithName("setup")
+	measured := energy.MeasuredIdle(idleWatts)
+	if idleWatts < 0 || (idleWatts > 0 && (idlePower != "" || machinePower != "")) {
+		setupLog.Info("--idle-watts must be positive, and replaces --idle-power-query and --machine-power-query")
+		os.Exit(1)
+	}
+	if idleWatts > 0 {
+		idlePower, machinePower = measured.IdlePower(), measured.MachinePower()
+	}
+	if clusterPower == "" {
+		clusterPower = energy.KeplerVMPower(hubVM)
+		if idleWatts > 0 {
+			clusterPower = measured.VMPower([]string{hubVM})
+		}
+	}
 	if (idlePower == "") != (machineCPUs <= 0) || (machinePower != "" && idlePower == "") {
-		setupLog.Info("--idle-power-query and --machine-cpus go together, and --machine-power-query needs both")
+		setupLog.Info("--idle-watts (or --idle-power-query) and --machine-cpus go together, and --machine-power-query needs both")
 		os.Exit(1)
 	}
 
@@ -128,7 +141,7 @@ func main() {
 
 	reconciler := &controller.EnergyBudgetReconciler{
 		Client:   mgr.GetClient(),
-		Meter:    energy.Meter{Querier: prom, ClusterPower: clusterPower, Step: time.Minute},
+		Meter:    energy.Meter{Querier: prom, ClusterPower: clusterPower, Idle: measured, Step: time.Minute},
 		Sleeper:  sleep.Sleeper{Client: mgr.GetClient()},
 		Power:    power,
 		Recorder: mgr.GetEventRecorder("joule-budget"),
