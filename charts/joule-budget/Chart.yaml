@@ -2,8 +2,8 @@ apiVersion: v2
 name: joule-budget
 description: Energy budgets for Kubernetes tenants (Capsule), in watt-hours, with sleep when exceeded.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 home: https://github.com/lachgar-Azzeddine/joule-budget
 sources:
   - https://github.com/lachgar-Azzeddine/joule-budget
